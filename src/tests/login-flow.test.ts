@@ -274,6 +274,27 @@ describe('login page', () => {
     expect(throttled.status).toBe(429);
     expect(harness.mealie.logins).toHaveLength(MAX_FAILURES_PER_USERNAME);
   });
+  it('counts attempts that are still waiting for Mealie', async () => {
+    harness.mealie.loginStatus = 401;
+    const { clientId } = await startLogin();
+    const flows = await Promise.all(
+      Array.from({ length: 12 }, async () => flowFrom(await (await fetch(authorizeUrl(clientId))).text())),
+    );
+    const statuses = (await Promise.all(flows.map((flow) => submit(flow)))).map((res) => res.status);
+    expect(harness.mealie.logins).toHaveLength(MAX_FAILURES_PER_USERNAME);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(12 - MAX_FAILURES_PER_USERNAME);
+  });
+  it('does not count an attempt Mealie never judged', async () => {
+    harness.mealie.loginStatus = 503;
+    let { flow } = await startLogin();
+    for (let i = 0; i <= MAX_FAILURES_PER_USERNAME; i++) {
+      const res = await submit(flow);
+      expect(res.status).toBe(502);
+      flow = flowFrom(await res.text());
+    }
+    harness.mealie.loginStatus = 200;
+    expect((await submit(flow)).status).toBe(303);
+  });
 });
 
 describe('token endpoint', () => {
@@ -439,11 +460,22 @@ describe('helpers', () => {
   it('limits within a window and forgets after it', () => {
     let now = 0;
     const limiter = new FailureLimiter(2, 100, () => now);
-    limiter.recordFailure('a');
+    limiter.recordAttempt('a');
     expect(limiter.isBlocked('a')).toBe(false);
-    limiter.recordFailure('a');
+    limiter.recordAttempt('a');
     expect(limiter.isBlocked('a')).toBe(true);
     now = 101;
     expect(limiter.isBlocked('a')).toBe(false);
+  });
+  it('hands back an attempt that was not a failure', () => {
+    const limiter = new FailureLimiter(2);
+    limiter.recordAttempt('a');
+    limiter.recordAttempt('a');
+    limiter.release('a');
+    expect(limiter.isBlocked('a')).toBe(false);
+    limiter.recordAttempt('a');
+    expect(limiter.isBlocked('a')).toBe(true);
+    limiter.release('never-seen');
+    expect(limiter.isBlocked('never-seen')).toBe(false);
   });
 });
