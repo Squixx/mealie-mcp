@@ -19,6 +19,33 @@ export interface LoginConfig {
   refreshCheckTimeoutMs: number;
 }
 
+/**
+ * Express's own error handler answers with a stack trace outside NODE_ENV=production, and always logs the error object,
+ * which for a body it can't parse includes that body. Neither may happen on routes that receive passwords and tokens.
+ */
+export const oauthErrorHandler: express.ErrorRequestHandler = (err, _req, res, next) => {
+  const status = err?.status >= 400 && err?.status < 500 ? err.status : 500;
+  if (status === 500) {
+    // The frames only: an error message can quote the data it is about.
+    const frames = String(err?.stack ?? '')
+      .split('\n')
+      .filter((line) => /^\s+at /.test(line));
+    process.stderr.write(`${[`OAuth route error: ${err?.name ?? 'unknown'}`, ...frames].join('\n')}\n`);
+  }
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  res
+    .status(status)
+    .set('Cache-Control', 'no-store')
+    .json(
+      status === 500
+        ? { error: 'server_error', error_description: 'Internal Server Error' }
+        : { error: 'invalid_request', error_description: 'The request could not be read.' },
+    );
+};
+
 const PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
 const OAUTH_PATHS = [
@@ -90,6 +117,7 @@ export async function createLoginAuth(
     clientIp: (req) => req.ip ?? 'unknown',
   };
   for (const method of methods) method.register(app, context);
+  app.use(oauthErrorHandler); // last, so it covers every route above
 
   const authPaths = new Set([...OAUTH_PATHS, ...methods.flatMap((m) => m.paths)]);
 
