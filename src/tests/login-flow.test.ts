@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLoginAuth, passwordLogin } from '../auth/index.js';
 import { escapeHtml, FailureLimiter, formActionSource, MAX_FAILURES_PER_USERNAME } from '../auth/password-login.js';
-import { REFRESH_REUSE_GRACE_MS } from '../auth/provider.js';
+import { MAX_CLIENT_METADATA_BYTES, REFRESH_REUSE_GRACE_MS } from '../auth/provider.js';
 import { createHttpHandler, requestContext } from '../http.js';
 
 const VERIFIER = 'v'.repeat(64);
@@ -112,7 +112,7 @@ afterEach(async () => {
   await harness.close();
 });
 
-async function register(redirect = REDIRECT): Promise<Response> {
+async function register(redirect = REDIRECT, clientName = 'Test <Client>'): Promise<Response> {
   return fetch(`${harness.base}/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -121,7 +121,7 @@ async function register(redirect = REDIRECT): Promise<Response> {
       token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
-      client_name: 'Test <Client>',
+      client_name: clientName,
     }),
   });
 }
@@ -218,6 +218,11 @@ describe('discovery and registration', () => {
   });
   it('refuses a disallowed redirect URI', async () => {
     const res = await register('https://evil.example/cb');
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+  });
+  it('refuses an oversized registration', async () => {
+    const res = await register(REDIRECT, 'x'.repeat(MAX_CLIENT_METADATA_BYTES));
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
   });

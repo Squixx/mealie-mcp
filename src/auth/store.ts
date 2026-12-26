@@ -34,6 +34,9 @@ export const MIGRATIONS = [
    );
    CREATE INDEX tokens_grant ON tokens(grant_id);
    CREATE INDEX tokens_expiry ON tokens(expires_at);`,
+  // Older rows count as used: whether someone ever logged in with them was not recorded.
+  `ALTER TABLE clients ADD COLUMN used_at INTEGER;
+   UPDATE clients SET used_at = created_at;`,
 ];
 
 export interface Grant {
@@ -139,6 +142,7 @@ export class TokenStore {
         input.resource,
         this.now(),
       );
+    this.db.prepare('UPDATE clients SET used_at = ? WHERE client_id = ?').run(this.now(), input.clientId);
     return id;
   }
 
@@ -201,6 +205,11 @@ export class TokenStore {
 
   deleteExpiredTokens(): void {
     this.db.prepare('DELETE FROM tokens WHERE expires_at <= ?').run(this.now());
+  }
+
+  /** Registrations nobody ever logged in with. Registering is open to anyone, so these would pile up forever. */
+  deleteUnusedClients(minAgeMs: number): void {
+    this.db.prepare('DELETE FROM clients WHERE used_at IS NULL AND created_at <= ?').run(this.now() - minAgeMs);
   }
 
   /** Grants with no usable refresh token left, older than `minAgeMs` so a login in progress is never caught. */

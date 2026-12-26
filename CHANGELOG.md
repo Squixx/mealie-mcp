@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Login mode no longer keeps every client registration forever. Registrations that nobody logs in with are removed after 7 days, and one registration can be at most 8 KB. Existing registrations are kept.
+
 ## [1.1.0] - 2026-12-11
 
 First stable release since 1.0.0: it includes everything in 1.0.1-beta.1 and 1.1.0-beta.1 below, plus these security fixes.
