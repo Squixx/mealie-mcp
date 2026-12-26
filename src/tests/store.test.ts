@@ -57,6 +57,36 @@ describe('TokenStore', () => {
     await expect(TokenStore.open(dir, 'x'.repeat(40))).rejects.toBeInstanceOf(ConfigError);
   });
 
+  it('drops old registrations nobody logged in with, and keeps the rest', async () => {
+    let now = 1_000;
+    const store = await TokenStore.open(':memory:', SECRET, () => now);
+    const client = (client_id: string) => ({ client_id, redirect_uris: ['http://127.0.0.1/cb'] });
+    store.saveClient(client('unused'));
+    store.saveClient(client('used'));
+    store.deleteGrant(store.createGrant({ ...grantInput, clientId: 'used' }));
+    now = 2_000;
+    store.saveClient(client('recent'));
+    store.deleteUnusedClients(1_000);
+    expect(store.getClient('unused')).toBeUndefined();
+    expect(store.getClient('used')).toBeDefined(); // its login ended, but the client can start a new one
+    expect(store.getClient('recent')).toBeDefined();
+    store.close();
+  });
+
+  it('keeps registrations made before usage was recorded', async () => {
+    const dir = tempDir();
+    const db = new DatabaseSync(join(dir, 'mealie-mcp.db'));
+    db.exec(MIGRATIONS[0]);
+    db.exec("INSERT INTO clients VALUES ('old', 'x', 1); PRAGMA user_version = 1;");
+    db.close();
+    const store = await TokenStore.open(dir, SECRET);
+    store.deleteUnusedClients(0);
+    store.close();
+    const after = new DatabaseSync(join(dir, 'mealie-mcp.db'));
+    expect(after.prepare('SELECT client_id FROM clients').all()).toHaveLength(1);
+    after.close();
+  });
+
   it('stores no plaintext tokens', async () => {
     const dir = tempDir();
     const store = await TokenStore.open(dir, SECRET);

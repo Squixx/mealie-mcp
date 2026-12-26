@@ -26,6 +26,10 @@ export const MAX_PENDING_FLOWS = 1000;
 export const REFRESH_REUSE_GRACE_MS = 60 * 1000;
 /** A grant with no tokens yet may belong to a login still between code issue and exchange. */
 const ABANDONED_GRANT_MIN_AGE_MS = 5 * 60 * 1000;
+/** Registration is unauthenticated and stored, so its size is capped. Real clients send well under 1 KB. */
+export const MAX_CLIENT_METADATA_BYTES = 8 * 1024;
+/** Long enough to come back to a login that was started but not finished. */
+export const UNUSED_CLIENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface AuthorizationCode {
   clientId: string;
@@ -69,6 +73,9 @@ export class MealieOAuthProvider implements OAuthServerProvider {
           throw new InvalidClientMetadataError(
             "redirect_uri is not allowed. Loopback addresses and Claude's hosted callback are allowed by default; add any other prefix to MCP_ALLOWED_REDIRECT_PREFIXES.",
           );
+        }
+        if (Buffer.byteLength(JSON.stringify(client)) > MAX_CLIENT_METADATA_BYTES) {
+          throw new InvalidClientMetadataError(`Client metadata exceeds ${MAX_CLIENT_METADATA_BYTES} bytes.`);
         }
         const full = {
           ...client,
@@ -275,9 +282,10 @@ export class MealieOAuthProvider implements OAuthServerProvider {
     await this.mealie.deleteToken(mealieToken, mealieTokenId).catch(() => false);
   }
 
-  /** Drops expired tokens and abandoned grants. A grant is kept for the next run if Mealie can't be reached. */
+  /** Drops expired tokens, unused registrations and abandoned grants. A grant is kept for the next run if Mealie can't be reached. */
   async purge(): Promise<void> {
     this.store.deleteExpiredTokens();
+    this.store.deleteUnusedClients(UNUSED_CLIENT_MAX_AGE_MS);
     for (const grant of this.store.findAbandonedGrants(ABANDONED_GRANT_MIN_AGE_MS)) {
       const removed = await this.mealie.deleteToken(grant.mealieToken, grant.mealieTokenId).catch(() => false);
       if (removed) this.store.deleteGrant(grant.id);
