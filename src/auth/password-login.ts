@@ -9,7 +9,11 @@ export const MAX_FAILURES_PER_USERNAME = 4;
 export const MAX_FAILURES_PER_IP = 20;
 const MAX_TRACKED_KEYS = 10_000;
 
-/** Counts failed attempts per key in a sliding-from-first-failure window. Bounded, because the keys are attacker-chosen. */
+/**
+ * Counts attempts per key in a sliding-from-first-attempt window. Bounded, because the keys are attacker-chosen.
+ * An attempt counts from the moment it starts, not from Mealie's answer, so parallel requests can't all pass the
+ * check before the first one fails. Attempts that turn out not to be failures are handed back with `release`.
+ */
 export class FailureLimiter {
   private readonly failures = new Map<string, { count: number; startedAt: number }>();
 
@@ -32,7 +36,7 @@ export class FailureLimiter {
     return (this.live(key)?.count ?? 0) >= this.max;
   }
 
-  recordFailure(key: string): void {
+  recordAttempt(key: string): void {
     const entry = this.live(key);
     if (entry) {
       entry.count++;
@@ -43,6 +47,13 @@ export class FailureLimiter {
       if (oldest !== undefined) this.failures.delete(oldest);
     }
     this.failures.set(key, { count: 1, startedAt: this.now() });
+  }
+
+  release(key: string): void {
+    const entry = this.live(key);
+    if (!entry) return;
+    entry.count--;
+    if (entry.count <= 0) this.failures.delete(key);
   }
 
   clear(key: string): void {
@@ -159,17 +170,26 @@ export function passwordLogin(): LoginMethod {
           return;
         }
 
+        // Before the first await: from here on, other requests see this attempt.
+        byUsername.recordAttempt(userKey);
+        byIp.recordAttempt(ip);
+        let answered = false;
         try {
           const result = await api.login(username.trim(), password);
+          answered = true;
           if (result.status === 'ok') {
             byUsername.clear(userKey);
+            byIp.release(ip);
             await context.completeLogin(taken, result.sessionJwt, res);
             return;
           }
-          byUsername.recordFailure(userKey);
-          byIp.recordFailure(ip);
           sendPage(res, 401, context.renewFlow(taken), baseUrl, MESSAGES[result.status]);
         } catch (err) {
+          if (!answered) {
+            // Says nothing about the password, so it doesn't count against anyone.
+            byUsername.release(userKey);
+            byIp.release(ip);
+          }
           if (!(err instanceof MealieUnavailableError)) throw err;
           process.stderr.write(`Login failed: ${err.message}\n`);
           sendPage(res, 502, context.renewFlow(taken), baseUrl, MESSAGES.unavailable);
