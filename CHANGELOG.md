@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A request that login mode can't read no longer gets a stack trace back, and its body is no longer written to the log.
+
 ## [1.1.0] - 2026-12-11
 
 First stable release since 1.0.0: it includes everything in 1.0.1-beta.1 and 1.1.0-beta.1 below, plus these security fixes.

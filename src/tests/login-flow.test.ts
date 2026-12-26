@@ -276,6 +276,49 @@ describe('login page', () => {
   });
 });
 
+describe('unreadable requests', () => {
+  it.each([
+    ['/register', 'application/json', '{"client_name": "do-not-log', 400],
+    ['/register', 'application/json', JSON.stringify({ client_name: 'do-not-log'.repeat(20_000) }), 413],
+    ['/token', 'application/x-www-form-urlencoded; charset=nope', 'refresh_token=do-not-log', 415],
+    ['/oauth/login', 'application/x-www-form-urlencoded', `password=do-not-log${'&a=1'.repeat(2_000)}`, 413],
+  ])('answers %s (%s) without internals and logs nothing', async (path, type, body, status) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    // Express stays quiet by itself when NODE_ENV is "test".
+    vi.stubEnv('NODE_ENV', 'development');
+    await harness.close();
+    harness = await startHarness();
+    const res = await fetch(`${harness.base}${path}`, { method: 'POST', headers: { 'Content-Type': type }, body });
+    const text = await res.text();
+    vi.unstubAllEnvs();
+    expect(res.status).toBe(status);
+    expect(JSON.parse(text)).toMatchObject({ error: 'invalid_request' });
+    expect(text).not.toMatch(/node_modules|do-not-log/);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
+  });
+
+  it('logs where an unexpected error came from, but not its message', async () => {
+    const { flow } = await startLogin();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.spyOn(URLSearchParams.prototype, 'toString').mockImplementationOnce(() => {
+      throw new TypeError('do-not-log');
+    });
+    const res = await fetch(`${harness.base}/oauth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `flow=${flow}&username=a&password=b`,
+    });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: 'server_error' });
+    const logged = stderr.mock.calls.map(([line]) => String(line)).join('');
+    expect(logged).toContain('OAuth route error: TypeError');
+    expect(logged).toContain('mealie-session');
+    expect(logged).not.toContain('do-not-log');
+  });
+});
+
 describe('token endpoint', () => {
   it('completes the flow and resolves to the minted Mealie token', async () => {
     const { tokens } = await loginToTokens();
